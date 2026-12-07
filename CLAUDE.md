@@ -128,3 +128,9 @@ magick /tmp/tb/tray.ppm /tmp/tb/tray.png
    again works. Suspect Plasma's tray does more than `Activate(0, 0)` for
    minimized windows (e.g. passes coordinates, or KeePassXC toggles on
    window state). Not investigated yet.
+3. **Tray order differs from the Plasma tray.** The bar uses the watcher's
+   registration order. Plasma groups items by their `Category` property
+   (ApplicationStatus, Communications, SystemServices, Hardware) and may
+   apply its own sorting or user order from its applet config
+   (`~/.config/plasma-org.kde.plasma.desktop-appletsrc`). Not investigated;
+   likely fixable at least for the category grouping.
