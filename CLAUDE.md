@@ -104,6 +104,11 @@ magick /tmp/tb/tray.ppm /tmp/tb/tray.png
 
 ## Conventions
 
+- No backwards compatibility within the fork: nobody uses it yet. Rename and
+  restructure freely; no aliases, migrations or code kept alive for earlier
+  fork versions (user decision, 2026-12-07). Compatibility with *upstream*
+  KaiT2en behaviour and files still matters for pull requests.
+
 - Match the upstream style: SPDX header on new files, doc comments that say
   why, `anyhow` errors, `eprintln!("kait2en-touchbar: …")` for logs, a broken
   input is logged and skipped rather than taking the bar down.
