@@ -110,3 +110,18 @@ magick /tmp/tb/tray.ppm /tmp/tb/tray.png
 - Lines stay within 100 columns (rustfmt defaults). `rustfmt` and `clippy`
   are not installed on this machine (`sudo dnf install rustfmt clippy`);
   until they are, format by hand.
+
+## Open issues
+
+1. **Fn hold does not switch layers.** keyd (`/etc/keyd/default.conf`,
+   `[ids] *`, running since 2026-12-07; not in the previous boots) grabs the
+   Apple internal keyboard (05ac:0340). Its virtual keyboard does not
+   advertise `KEY_FN`, so the daemon never sees Fn. Affects the upstream
+   binary equally. Fix not chosen yet (keyd side vs. reading Fn elsewhere).
+   keyd also grabs the daemon's own "T2 Touch Bar" virtual keyboard
+   (1209:4b32), so keys sent from the bar pass through keyd's remaps.
+2. **KeePassXC: tray tap does not restore a minimized window.** A click on
+   its Plasma tray icon does; hiding via tray icon or bar tap and showing
+   again works. Suspect Plasma's tray does more than `Activate(0, 0)` for
+   minimized windows (e.g. passes coordinates, or KeePassXC toggles on
+   window state). Not investigated yet.
