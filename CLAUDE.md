@@ -16,7 +16,7 @@ TypeScript).
 
 - `upstream` remote: kaiT2en/KaiT2en-Fedora. `main` tracks `upstream/main`
   and carries no fork commits.
-- `origin` remote: the user's GitHub fork (to be added once it exists).
+- `origin` remote: the user's GitHub fork, zeraien/KaiT2en-Fedora (public).
 - `touchbar`: upstream main plus the fork's work. Commits touching
   `apps/t2-touchbar/` use upstream's message style
   (`t2-touchbar: <summary>`) so they can go upstream as pull requests.
@@ -117,7 +117,10 @@ magick /tmp/tb/tray.ppm /tmp/tb/tray.png
    `[ids] *`, running since 2026-12-07; not in the previous boots) grabs the
    Apple internal keyboard (05ac:0340). Its virtual keyboard does not
    advertise `KEY_FN`, so the daemon never sees Fn. Affects the upstream
-   binary equally. Fix not chosen yet (keyd side vs. reading Fn elsewhere).
+   binary equally (confirmed: stopping keyd restores the Fn hold). Decided
+   fix, for later on its own branch: read Fn from the keyboard's raw HID
+   reports (`/dev/hidraw*`, unaffected by keyd's grab) with a udev rule
+   granting the `kait2en-touchbar` group access; offer upstream.
    keyd also grabs the daemon's own "T2 Touch Bar" virtual keyboard
    (1209:4b32), so keys sent from the bar pass through keyd's remaps.
 2. **KeePassXC: tray tap does not restore a minimized window.** A click on
