@@ -76,10 +76,11 @@ adds Node.js), and adding widgets to the tray row as a second fixed group
 
 ### The layer
 
-- `Mode::Tray` becomes `Mode::Status`, serialized as `"status"`, with serde
-  alias `"tray"` so the state file written by the tray build still loads.
-- `show_tray` in `touchbar.toml` becomes `show_status`, with serde alias
-  `show_tray`. Default `true`. It leaves the layer out of the ring, and no
+- `Mode::Tray` becomes `Mode::Status`, serialized as `"status"`.
+- `show_tray` in `touchbar.toml` becomes `show_status`. Default `true`.
+- No backwards compatibility with the tray build: nobody uses the fork yet,
+  so old names, aliases and migrations are not kept (a state file saying
+  `"tray"` simply falls back to defaults once). It leaves the layer out of the ring, and no
   sampler, tray host or visualizer runs when false.
 - esc keeps its slot at the left, as on every layer. Swipes, Fn hold, the
   learned timeout and haptics work as on the other layers.
