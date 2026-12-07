@@ -28,6 +28,8 @@ pub struct Config {
     pub activity_escape: bool,
     pub activity_timeout_ms: u64,
     pub show_track_changes: bool,
+    /// A fourth row with the apps' system tray icons.
+    pub show_tray: bool,
 }
 
 impl Default for Config {
@@ -49,6 +51,7 @@ impl Default for Config {
             activity_escape: true,
             activity_timeout_ms: 30_000,
             show_track_changes: true,
+            show_tray: true,
         }
     }
 }

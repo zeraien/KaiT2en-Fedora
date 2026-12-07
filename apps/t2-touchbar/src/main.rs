@@ -8,6 +8,7 @@ mod cue;
 mod display;
 mod gesture;
 mod haptic;
+mod icons;
 mod kbdlight;
 mod keyboard;
 mod keys;
@@ -17,6 +18,7 @@ mod policy;
 mod renderer;
 mod screensaver;
 mod touchid;
+mod tray;
 mod usb;
 
 use std::{
@@ -55,8 +57,9 @@ use keys::{CustomAction, CustomKey};
 use levels::{Level, Reader as LevelReader};
 use mpris::{MediaEvent, Mpris, Track};
 use policy::{Mode, PersistentState, TimeoutLearner};
-use renderer::{Action, Canvas, CueGlyph, CueLayout, Layout, LevelKind, TrackLayout};
+use renderer::{Action, Canvas, CueGlyph, CueLayout, Layout, LevelKind, TRAY_ICON_SIDE, TrackLayout};
 use touchid::TouchIdState;
+use tray::{Tray, TrayItem};
 
 /// How long the esc key stays lit after it was used on the dark bar, so even
 /// a quick tap is visible.
@@ -280,6 +283,8 @@ struct Runtime {
     /// Personal keys from keys.toml, shown in the special row.
     custom_keys: Vec<CustomKey>,
     custom_labels: Vec<&'static str>,
+    /// Activates tray items; the items themselves live in the canvas.
+    tray: Tray,
     animation_start_ms: u64,
     next_animation_ms: Option<u64>,
 }
@@ -302,7 +307,7 @@ impl Runtime {
             .iter()
             .flat_map(|key| key.keys().iter().copied())
             .collect();
-        let layout = Layout::with_custom(state.mode, width, physical_escape, &custom_labels);
+        let layout = row_layout(state.mode, width, physical_escape, &custom_labels, 0);
         let haptic = Haptic::open(config.haptic_feedback, config.haptic_touch_up);
         let (level_reader, level_wake) = LevelReader::spawn()?;
         level_wake.set_nonblocking(true)?;
@@ -369,6 +374,7 @@ impl Runtime {
             physical_escape,
             custom_keys,
             custom_labels,
+            tray: Tray::default(),
             animation_start_ms: 0,
             next_animation_ms: None,
         })
@@ -385,11 +391,12 @@ impl Runtime {
     }
 
     fn present_keys(&mut self) -> Result<()> {
-        self.layout = Layout::with_custom(
+        self.layout = row_layout(
             self.state.mode,
             self.canvas.width,
             self.physical_escape,
             &self.custom_labels,
+            self.canvas.tray().len(),
         );
         self.canvas.keys(&self.layout, self.active_button);
         if self.layer_fade.is_some() {
@@ -1110,6 +1117,17 @@ impl Runtime {
     }
 
     /// Something started or stopped playing, or the screen turned on or off.
+    /// New tray items. A lit tray row redraws at once; indices may have
+    /// moved, so no key stays pressed.
+    fn tray_changed(&mut self, items: Vec<TrayItem>) -> Result<()> {
+        self.canvas.set_tray(items);
+        if self.visible && self.state.mode == Mode::Tray && self.touch_id == TouchIdState::Idle {
+            self.active_button = None;
+            return self.present_keys();
+        }
+        Ok(())
+    }
+
     fn media_changed(&mut self) -> Result<()> {
         if self.visible
             || self.touch_id != TouchIdState::Idle
@@ -1366,6 +1384,11 @@ impl Runtime {
                 Some(CustomAction::Run(command)) => CustomKey::run(command),
                 None => {}
             },
+            Action::Tray(item) => {
+                if let Some(item) = self.canvas.tray().get(item) {
+                    self.tray.activate(item);
+                }
+            }
         }
         self.haptic.key_press();
         self.active_button = Some(index);
@@ -1541,10 +1564,11 @@ impl Runtime {
             SwipeKind::Mode => {
                 // The rows follow the fingers: swiping left brings in the
                 // next row from the right. The ring wraps around.
+                let tray = self.config.show_tray;
                 let mode = if steps < 0 {
-                    self.state.mode.next()
+                    self.state.mode.next(tray)
                 } else {
-                    self.state.mode.previous()
+                    self.state.mode.previous(tray)
                 };
                 self.switch_mode(mode, now)?;
                 if let Some(fade) = self.layer_fade.as_mut() {
@@ -1724,7 +1748,7 @@ impl Runtime {
         };
         // Forward around the ring comes in from the right, like a swipe to
         // the left; Fn hold picks its direction the same way.
-        let direction = if mode == self.state.mode.next() {
+        let direction = if mode == self.state.mode.next(self.config.show_tray) {
             1
         } else {
             -1
@@ -2062,6 +2086,13 @@ fn main() -> Result<()> {
     } else {
         None
     };
+    let tray_items = if runtime.config.show_tray {
+        let (receiver, wake) = tray::watch(TRAY_ICON_SIDE)?;
+        wake.set_nonblocking(true)?;
+        Some((receiver, wake))
+    } else {
+        None
+    };
     let mut touch_device: Option<InputDevice> = None;
 
     while !STOP.load(Ordering::Relaxed) {
@@ -2099,6 +2130,11 @@ fn main() -> Result<()> {
             },
             pollfd {
                 fd: screen.as_ref().map_or(-1, |(_, wake)| wake.as_raw_fd()),
+                events: libc::POLLIN,
+                revents: 0,
+            },
+            pollfd {
+                fd: tray_items.as_ref().map_or(-1, |(_, wake)| wake.as_raw_fd()),
                 events: libc::POLLIN,
                 revents: 0,
             },
@@ -2156,6 +2192,17 @@ fn main() -> Result<()> {
             while let Ok(off) = receiver.try_recv() {
                 runtime.screen_off = off;
                 runtime.media_changed()?;
+            }
+        }
+
+        if poll_fds[7].revents & libc::POLLIN != 0
+            && let Some((receiver, wake)) = &tray_items
+        {
+            let mut discard = [0u8; 64];
+            while (&*wake).read(&mut discard).is_ok() {}
+            // Only the latest snapshot matters.
+            if let Some(items) = receiver.try_iter().last() {
+                runtime.tray_changed(items)?;
             }
         }
 
@@ -2233,6 +2280,21 @@ fn main() -> Result<()> {
     }
     runtime.go_dark(false)?;
     Ok(())
+}
+
+/// The keys of `mode`: the tray row has its own layout, the others may
+/// carry the personal keys.
+fn row_layout(
+    mode: Mode,
+    width: u16,
+    physical_escape: bool,
+    custom: &[&'static str],
+    tray_items: usize,
+) -> Layout {
+    match mode {
+        Mode::Tray => Layout::tray(width, physical_escape, tray_items),
+        mode => Layout::with_custom(mode, width, physical_escape, custom),
+    }
 }
 
 fn provides_fn(device: &InputDevice) -> bool {

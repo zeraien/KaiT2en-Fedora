@@ -14,12 +14,15 @@ use tiny_skia::{
 
 use crate::cue;
 use crate::policy::Mode;
+use crate::tray::TrayItem;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Action {
     Key(Key),
     /// Index into the personal keys from keys.toml.
     Custom(usize),
+    /// Index into the visible tray items.
+    Tray(usize),
 }
 
 #[derive(Clone, Copy)]
@@ -86,6 +89,8 @@ pub struct Button {
 
 pub struct Layout {
     pub buttons: Vec<Button>,
+    /// Text centered in the free space, for a row without keys.
+    notice: Option<&'static str>,
 }
 
 impl Layout {
@@ -101,6 +106,9 @@ impl Layout {
         physical_escape: bool,
         custom: &[&'static str],
     ) -> Self {
+        if mode == Mode::Tray {
+            return Self::tray(width, physical_escape, 0);
+        }
         // Keys inside a group sit KEY_GAP apart. Groups are separated by the
         // wider GROUP_GAP, like the clusters of a hardware function row.
         let mut groups: Vec<Vec<(Glyph, Key)>> = Vec::new();
@@ -152,6 +160,8 @@ impl Layout {
                     (Glyph::Icon(Icon::Volume(true)), Key::VolumeUp),
                 ],
             ]),
+            // Built by `tray`.
+            Mode::Tray => {}
             Mode::Special => groups.extend([
                 vec![(Glyph::Text("print"), Key::Sysrq)],
                 vec![
@@ -219,7 +229,10 @@ impl Layout {
                 right = left.saturating_sub(KEY_GAP);
             }
             buttons.extend(placed.into_iter().rev());
-            return Self { buttons };
+            return Self {
+                buttons,
+                notice: None,
+            };
         }
 
         // The remaining span is filled edge to edge. Rounding leftovers widen
@@ -248,7 +261,46 @@ impl Layout {
             }
             left += GROUP_GAP - KEY_GAP;
         }
-        Self { buttons }
+        Self {
+            buttons,
+            notice: None,
+        }
+    }
+
+    /// The tray row: `count` tray keys as wide as the media keys, aligned to
+    /// the right edge like a tray, as many as fit next to esc.
+    pub fn tray(width: u16, physical_escape: bool, count: usize) -> Self {
+        let media = Self::new(Mode::Media, width, physical_escape);
+        let mut buttons: Vec<Button> = media
+            .buttons
+            .iter()
+            .filter(|button| button.action == Action::Key(Key::Esc))
+            .copied()
+            .collect();
+        let start = buttons.first().map_or(KEY_GAP, |esc| esc.right + GROUP_GAP);
+        let cell = media
+            .buttons
+            .last()
+            .map_or(width / 14, |button| button.right - button.left);
+        let space = width.saturating_sub(start + KEY_GAP);
+        let fit = usize::from((space + KEY_GAP) / (cell + KEY_GAP)).min(count);
+        let mut right = width.saturating_sub(KEY_GAP);
+        let mut placed = Vec::new();
+        for index in (0..fit).rev() {
+            let left = right.saturating_sub(cell);
+            placed.push(Button {
+                left,
+                right,
+                glyph: Glyph::Text(""),
+                action: Action::Tray(index),
+            });
+            right = left.saturating_sub(KEY_GAP);
+        }
+        buttons.extend(placed.into_iter().rev());
+        Self {
+            buttons,
+            notice: (count == 0).then_some("no tray icons"),
+        }
     }
 
     pub fn hit(&self, x: f64, y: f64, height: u16) -> Option<usize> {
@@ -340,6 +392,8 @@ const ARROW_STROKE: f32 = 3.0;
 /// far.
 const ARROW_TAIL_TRAVEL: f32 = 7.0;
 const KEY_FONT_SIZE: f32 = 23.0;
+/// Tray icons are decoded at this size, a little smaller than a key.
+pub const TRAY_ICON_SIDE: u32 = 36;
 
 /// Icons are drawn on a 24 px design grid and centered by their bounds so
 /// every key gets the same optical margin.
@@ -361,6 +415,10 @@ pub struct Canvas {
     color: Rgb,
     /// SVG alpha masks indexed by custom-key action index.
     custom_icons: Vec<Option<Pixmap>>,
+    /// The visible tray items, indexed by tray action index.
+    tray: Vec<TrayItem>,
+    /// The current key level in percent, for colour tray icons.
+    level: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -399,6 +457,8 @@ impl Canvas {
             base: Rgb::from_u32(key_color),
             color: Rgb::from_u32(key_color),
             custom_icons: Vec::new(),
+            tray: Vec::new(),
+            level: 100,
         };
         canvas.clear();
         Ok(canvas)
@@ -424,7 +484,16 @@ impl Canvas {
 
     /// Dims everything drawn in the key color, in percent of full intensity.
     pub fn set_level(&mut self, percent: u32) {
-        self.color = self.base.scale(percent.min(100));
+        self.level = percent.min(100);
+        self.color = self.base.scale(self.level);
+    }
+
+    pub fn set_tray(&mut self, items: Vec<TrayItem>) {
+        self.tray = items;
+    }
+
+    pub fn tray(&self) -> &[TrayItem] {
+        &self.tray
     }
 
     pub fn clear(&mut self) {
@@ -436,6 +505,12 @@ impl Canvas {
         self.pixmap.fill(Color::BLACK);
         for (index, button) in layout.buttons.iter().enumerate() {
             self.button(button, active == Some(index));
+        }
+        if let Some(notice) = layout.notice {
+            let left = layout.buttons.last().map_or(0.0, |button| f32::from(button.right));
+            let cx = (left + f32::from(self.width)) / 2.0;
+            let cy = f32::from(self.height) / 2.0;
+            self.center_text(cx, cy, notice, KEY_FONT_SIZE, self.color.scale(45));
         }
         self.flush();
     }
@@ -715,6 +790,21 @@ impl Canvas {
             self.custom_icon(cx, cy, &mask);
             return;
         }
+        if let Action::Tray(index) = button.action
+            && let Some(item) = self.tray.get(index).cloned()
+        {
+            match &item.icon {
+                Some(icon) if icon.monochrome => self.custom_icon(cx, cy, &icon.pixmap),
+                Some(icon) => self.colour_icon(cx, cy, &icon.pixmap),
+                // No usable icon: the start of the title stands in.
+                None => {
+                    let short: String = item.title.chars().take(4).collect();
+                    let short = if short.is_empty() { "?".to_owned() } else { short };
+                    self.center_text(cx, cy, &short, KEY_FONT_SIZE, self.color);
+                }
+            }
+            return;
+        }
         match button.glyph {
             Glyph::Text(text) => self.center_text(cx, cy, text, KEY_FONT_SIZE, self.color),
             Glyph::Icon(icon) => self.icon(cx, cy, icon, background),
@@ -750,6 +840,40 @@ impl Canvas {
                 let r = blend(color.0, dst.red());
                 let g = blend(color.1, dst.green());
                 let b = blend(color.2, dst.blue());
+                self.pixmap.pixels_mut()[index] =
+                    tiny_skia::ColorU8::from_rgba(r, g, b, 255).premultiply();
+            }
+        }
+    }
+
+    /// Draws a colour icon over the current frame, dimmed to the key level.
+    fn colour_icon(&mut self, cx: f32, cy: f32, icon: &Pixmap) {
+        let x0 = cx.round() as i32 - icon.width() as i32 / 2;
+        let y0 = cy.round() as i32 - icon.height() as i32 / 2;
+        let level = self.level;
+        let (width, height) = (i32::from(self.width), i32::from(self.height));
+        for (y, row) in icon.pixels().chunks(icon.width() as usize).enumerate() {
+            let dest_y = y0 + y as i32;
+            if !(0..height).contains(&dest_y) {
+                continue;
+            }
+            for (x, pixel) in row.iter().enumerate() {
+                let dest_x = x0 + x as i32;
+                if !(0..width).contains(&dest_x) || pixel.alpha() == 0 {
+                    continue;
+                }
+                let index = (dest_y * width + dest_x) as usize;
+                let dst = self.pixmap.pixels()[index];
+                let inverse = 255 - u32::from(pixel.alpha());
+                // Premultiplied source over the opaque frame.
+                let blend = |src: u8, old: u8| {
+                    let src = u32::from(src) * level / 100;
+                    let old = (u32::from(old) * inverse + 127) / 255;
+                    (src + old).min(255) as u8
+                };
+                let r = blend(pixel.red(), dst.red());
+                let g = blend(pixel.green(), dst.green());
+                let b = blend(pixel.blue(), dst.blue());
                 self.pixmap.pixels_mut()[index] =
                     tiny_skia::ColorU8::from_rgba(r, g, b, 255).premultiply();
             }
@@ -1402,6 +1526,39 @@ mod tests {
     }
 
     #[test]
+    fn tray_keys_align_right_and_keep_esc() {
+        let media = Layout::new(Mode::Media, 2170, false);
+        let last = media.buttons.last().unwrap();
+        let cell = last.right - last.left;
+        let tray = Layout::tray(2170, false, 3);
+        assert_eq!(tray.buttons[0].action, Action::Key(Key::Esc));
+        assert_eq!(tray.buttons[0].right, media.buttons[0].right);
+        let keys = &tray.buttons[1..];
+        assert_eq!(
+            keys.iter().map(|button| button.action).collect::<Vec<_>>(),
+            [Action::Tray(0), Action::Tray(1), Action::Tray(2)]
+        );
+        assert_eq!(keys[2].right, 2170 - KEY_GAP);
+        assert!(keys.iter().all(|button| button.right - button.left == cell));
+        for pair in tray.buttons.windows(2) {
+            assert!(pair[0].right < pair[1].left);
+        }
+        assert!(tray.notice.is_none());
+    }
+
+    #[test]
+    fn tray_shows_as_many_items_as_fit() {
+        let full = Layout::tray(2170, false, 100);
+        let count = full.buttons.len() - 1;
+        assert!((10..100).contains(&count), "{count} tray keys");
+        assert!(full.buttons[1].left > full.buttons[0].right + GROUP_GAP - 1);
+        let empty = Layout::tray(2170, false, 0);
+        assert_eq!(empty.buttons.len(), 1);
+        assert_eq!(empty.notice, Some("no tray icons"));
+        assert_eq!(Layout::new(Mode::Tray, 2170, true).buttons.len(), 0);
+    }
+
+    #[test]
     fn esc_and_row_edges_stay_put_across_modes() {
         let media = Layout::new(Mode::Media, 2170, false);
         let function = Layout::new(Mode::Function, 2170, false);
@@ -1452,6 +1609,36 @@ mod tests {
     }
 
     /// Renders both layers and the Touch ID prompt for design review:
+    /// Renders the tray row from the live session bus:
+    /// `KAIT2EN_TOUCHBAR_PREVIEW=/tmp/tb cargo test preview_tray -- --ignored`
+    #[test]
+    #[ignore]
+    fn preview_tray() {
+        let dir = std::env::var("KAIT2EN_TOUCHBAR_PREVIEW").unwrap_or_else(|_| ".".into());
+        let (receiver, _wake) = crate::tray::watch(TRAY_ICON_SIDE).unwrap();
+        let items = receiver
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap();
+        for item in &items {
+            eprintln!(
+                "{}{} {:?} icon={:?}",
+                item.service,
+                item.path,
+                item.title,
+                item.icon.as_ref().map(|icon| icon.monochrome)
+            );
+        }
+        let mut canvas = Canvas::new(2170, 60, 0x00dce6ff).unwrap();
+        let layout = Layout::tray(2170, false, items.len());
+        canvas.set_tray(items);
+        canvas.keys(&layout, Some(2));
+        let mut ppm = format!("P6 {} {} 255\n", canvas.width, canvas.height).into_bytes();
+        for pixel in &canvas.pixels {
+            ppm.extend([(pixel >> 16) as u8, (pixel >> 8) as u8, *pixel as u8]);
+        }
+        fs::write(format!("{dir}/tray.ppm"), ppm).unwrap();
+    }
+
     /// `KAIT2EN_TOUCHBAR_PREVIEW=/tmp/tb cargo test preview -- --ignored`
     #[test]
     #[ignore]

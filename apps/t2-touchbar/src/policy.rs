@@ -16,6 +16,8 @@ pub enum Mode {
     Function,
     /// Keys a MacBook keyboard lacks or hides: print, insert, delete, ...
     Special,
+    /// The apps' system tray icons (StatusNotifierItem).
+    Tray,
 }
 
 impl Mode {
@@ -25,24 +27,28 @@ impl Mode {
         match self {
             Self::Media if alternate != Self::Media => alternate,
             Self::Media => Self::Function,
-            Self::Function | Self::Special => Self::Media,
+            Self::Function | Self::Special | Self::Tray => Self::Media,
         }
     }
 
-    /// The rows form a ring, so every row is one swipe away.
-    pub fn next(self) -> Self {
+    /// The rows form a ring, so every row is one swipe away. Without
+    /// `tray` the tray row is left out of it.
+    pub fn next(self, tray: bool) -> Self {
         match self {
             Self::Media => Self::Function,
             Self::Function => Self::Special,
-            Self::Special => Self::Media,
+            Self::Special if tray => Self::Tray,
+            Self::Special | Self::Tray => Self::Media,
         }
     }
 
-    pub fn previous(self) -> Self {
+    pub fn previous(self, tray: bool) -> Self {
         match self {
+            Self::Media if tray => Self::Tray,
             Self::Media => Self::Special,
             Self::Function => Self::Media,
             Self::Special => Self::Function,
+            Self::Tray => Self::Special,
         }
     }
 }
@@ -73,6 +79,7 @@ pub struct PersistentState {
     pub media: LearnedTimeout,
     pub function: LearnedTimeout,
     pub special: LearnedTimeout,
+    pub tray: LearnedTimeout,
 }
 
 impl PersistentState {
@@ -82,6 +89,15 @@ impl PersistentState {
             .and_then(|body| toml::from_str(&body).ok())
             .unwrap_or_default();
         state.clamp(config);
+        // The tray row was saved, then switched off in the config.
+        if !config.show_tray {
+            if state.mode == Mode::Tray {
+                state.mode = Mode::Media;
+            }
+            if state.alternate == Mode::Tray {
+                state.alternate = Mode::Media;
+            }
+        }
         state
     }
 
@@ -108,6 +124,7 @@ impl PersistentState {
             Mode::Media => &self.media,
             Mode::Function => &self.function,
             Mode::Special => &self.special,
+            Mode::Tray => &self.tray,
         }
     }
 
@@ -116,6 +133,7 @@ impl PersistentState {
             Mode::Media => &mut self.media,
             Mode::Function => &mut self.function,
             Mode::Special => &mut self.special,
+            Mode::Tray => &mut self.tray,
         }
     }
 
@@ -128,7 +146,12 @@ impl PersistentState {
     }
 
     fn clamp(&mut self, config: &Config) {
-        for learned in [&mut self.media, &mut self.function, &mut self.special] {
+        for learned in [
+            &mut self.media,
+            &mut self.function,
+            &mut self.special,
+            &mut self.tray,
+        ] {
             learned.timeout_ms = learned
                 .timeout_ms
                 .clamp(config.minimum_timeout_ms, config.maximum_timeout_ms);
@@ -276,6 +299,47 @@ fn state_extension_exists(_mode: Mode, config: &Config, now_ms: u64, reference_m
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tray_joins_the_ring_only_when_enabled() {
+        let ring = |tray: bool| {
+            let mut modes = vec![Mode::Media];
+            loop {
+                let next = modes[modes.len() - 1].next(tray);
+                if next == Mode::Media {
+                    return modes;
+                }
+                modes.push(next);
+            }
+        };
+        assert_eq!(
+            ring(true),
+            [Mode::Media, Mode::Function, Mode::Special, Mode::Tray]
+        );
+        assert_eq!(ring(false), [Mode::Media, Mode::Function, Mode::Special]);
+        for tray in [true, false] {
+            for mode in ring(tray) {
+                assert_eq!(mode.next(tray).previous(tray), mode);
+            }
+        }
+        assert_eq!(Mode::Tray.toggled(Mode::Tray), Mode::Media);
+        assert_eq!(Mode::Media.toggled(Mode::Tray), Mode::Tray);
+    }
+
+    #[test]
+    fn disabled_tray_is_not_restored() {
+        let dir = std::env::temp_dir().join(format!("kait2en-tray-state-{}", std::process::id()));
+        let path = dir.join("state.toml");
+        let mut state = PersistentState::default();
+        state.set_mode(Mode::Tray);
+        state.save(&path).unwrap();
+        let mut cfg = config();
+        assert_eq!(PersistentState::load(&path, &cfg).mode, Mode::Tray);
+        cfg.show_tray = false;
+        let loaded = PersistentState::load(&path, &cfg);
+        assert_eq!((loaded.mode, loaded.alternate), (Mode::Media, Mode::Media));
+        let _ = fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn fn_hold_returns_to_the_last_used_row() {

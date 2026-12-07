@@ -7,12 +7,13 @@ to switch), shows a Touch ID prompt and gives haptic
 feedback on key presses. It saves power because the bar is off most of
 the time.
 
-Three fixed layers are available:
+Four layers are available:
 
 - media keys
 - F-keys
 - keys the MacBook keyboard lacks: print, insert, delete, home, end, page
   up and page down
+- the apps' system tray icons
 
 A two-finger swipe on the lit bar moves through the layers in a ring (left
 brings in the next one from the right, sliding and fading). A 600 ms Fn hold
@@ -52,6 +53,17 @@ names follow the US key positions: letters, digits, `f1`–`f12`, punctuation
 such as `-`, `[`, `` ` `` or `\`, `iso` for the extra key next to the left
 shift, and names like `space`, `tab`, `enter`, `left` or `delete`. Restart the
 service after editing: `systemctl --user restart kait2en-touchbar`.
+
+The tray layer shows the tray icons of running apps, the same
+StatusNotifierItems the KDE tray shows, aligned to the right edge. A tap
+activates the app, like a click on its tray icon. Passive items stay hidden,
+and an item that needs attention shows its attention icon. Icons come from the
+current icon theme or from the item itself. Grey symbolic icons take the key
+color, colour icons keep their colours, and both dim with the keyboard
+backlight. Only app items exist on the bus: Plasma's own network, battery or
+volume widgets are drawn inside plasmashell and never appear. The layer needs
+a StatusNotifierWatcher, which Plasma and most bars provide. Set
+`show_tray = false` to leave it out of the ring.
 
 A two-finger swipe on the dark bar changes the volume without waking it: right
 is louder, left is quieter. A three-finger swipe there changes the

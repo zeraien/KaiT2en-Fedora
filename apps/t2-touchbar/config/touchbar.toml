@@ -45,3 +45,7 @@ activity_timeout_ms = 30000
 # something plays, a faint play triangle in the middle of the dark bar brings
 # it back on a tap and pauses on a long press.
 show_track_changes = true
+
+# A fourth row, after the special keys, with the apps' system tray icons
+# (StatusNotifierItem, as in the KDE tray). A tap activates the app.
+show_tray = true
